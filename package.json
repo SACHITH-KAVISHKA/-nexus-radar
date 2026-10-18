@@ -1,0 +1,15 @@
+{
+  "name": "omnitrack-live",
+  "version": "1.0.0",
+  "description": "Unified real-time global telemetry dashboard: live planes (ADS-B), ships (AIS) and road traffic on a dark-mode map.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

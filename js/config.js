@@ -1,0 +1,72 @@
+// Static configuration: palette, presets, endpoints and defaults.
+
+export const COLORS = {
+  plane: '#06b6d4',
+  ship: '#10b981',
+  vehicle: '#f59e0b',
+};
+
+export const KIND_META = {
+  plane: { label: 'Planes', sub: 'ADS-B aviation', icon: 'plane', color: COLORS.plane },
+  ship: { label: 'Ships & Boats', sub: 'AIS maritime', icon: 'ship', color: COLORS.ship },
+  vehicle: { label: 'Vehicles & Traffic', sub: 'Road telemetry', icon: 'car', color: COLORS.vehicle },
+};
+
+export const PRESETS = [
+  { id: 'channel', name: 'English Channel', short: 'Channel', lat: 50.95, lon: 1.35, zoom: 9 },
+  { id: 'singapore', name: 'Singapore Strait', short: 'Singapore', lat: 1.24, lon: 103.86, zoom: 11 },
+  { id: 'nyc', name: 'New York / JFK', short: 'New York', lat: 40.6, lon: -73.86, zoom: 10 },
+  { id: 'helsinki', name: 'Helsinki / Baltic Sea', short: 'Helsinki', lat: 60.12, lon: 24.95, zoom: 10 },
+  { id: 'colombo', name: 'Colombo Port & Airspace', short: 'Colombo', lat: 6.94, lon: 79.83, zoom: 10 },
+  { id: 'tokyo', name: 'Tokyo Bay', short: 'Tokyo Bay', lat: 35.5, lon: 139.8, zoom: 10 },
+];
+
+export const BASE_LAYERS = {
+  dark: {
+    name: 'Dark Matter',
+    icon: 'map',
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    options: { subdomains: 'abcd', maxZoom: 20, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> &copy; <a href="https://carto.com/attributions">CARTO</a>' },
+  },
+  satellite: {
+    name: 'Satellite',
+    icon: 'satellite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    options: { maxZoom: 19, attribution: 'Imagery &copy; Esri, Maxar, Earthstar Geographics' },
+  },
+  osm: {
+    name: 'OpenStreetMap',
+    icon: 'globe',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    options: { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' },
+  },
+};
+
+export const ENDPOINTS = {
+  airplanesLive: (lat, lon, radiusNm) => `https://api.airplanes.live/v2/point/${lat.toFixed(4)}/${lon.toFixed(4)}/${radiusNm}`,
+  opensky: (b) => `https://opensky-network.org/api/states/all?lamin=${b.south.toFixed(3)}&lomin=${b.west.toFixed(3)}&lamax=${b.north.toFixed(3)}&lomax=${b.east.toFixed(3)}`,
+  digitrafficLocations: (fromMs) => `https://meri.digitraffic.fi/api/ais/v1/locations?from=${Math.round(fromMs)}`,
+  digitrafficVessels: 'https://meri.digitraffic.fi/api/ais/v1/vessels',
+  aisstream: 'wss://stream.aisstream.io/v0/stream',
+  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
+  tomtomFlow: 'https://{s}.api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key={key}',
+  tomtomIncidents: 'https://{s}.api.tomtom.com/traffic/map/4/tile/incidents/s3/{z}/{x}/{y}.png?key={key}',
+};
+
+// Area covered by the Fintraffic Digitraffic AIS network (Finnish coast, Gulf of Finland, Baltic).
+export const DIGITRAFFIC_BOUNDS = { south: 53.5, west: 9.0, north: 66.5, east: 32.5 };
+
+// Upper bounds on rendered markers per layer so the DOM stays fast.
+export const LIMITS = { plane: 900, ship: 700, vehicle: 450 };
+
+export const DEFAULTS = {
+  interval: 10,
+  base: 'dark',
+  layers: { plane: true, ship: true, vehicle: true },
+  view: { lat: 50.95, lon: 1.35, zoom: 9 },
+  aisstreamKey: '',
+  tomtomKey: '',
+  tomtomOverlay: true,
+  useProxy: true,
+  simFallback: true,
+};
