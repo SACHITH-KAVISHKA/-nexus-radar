@@ -56,6 +56,13 @@ export function shipSvg(category = 'cargo', moored = false) {
 }
 
 export function vehicleSvg(type = 'car', color = COLORS.vehicle) {
+  if (type === 'sensor') {
+    // live traffic measurement station: congestion-coloured ring, arrow points along the road bearing
+    return `<svg viewBox="0 0 32 32">
+      <circle cx="16" cy="16" r="12.5" fill="#0b1120" fill-opacity=".85" stroke="${color}" stroke-width="3"/>
+      <path d="M16 6.5 L21 15 H17.6 V24 H14.4 V15 H11 Z" fill="${color}"/>
+    </svg>`;
+  }
   if (type === 'truck' || type === 'bus') {
     const isBus = type === 'bus';
     return `<svg viewBox="0 0 32 32">

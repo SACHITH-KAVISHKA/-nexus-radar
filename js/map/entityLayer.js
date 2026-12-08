@@ -17,6 +17,10 @@ function svgFor(e) {
   return { key: `v${e.props.type}${e.props.color}`, svg: vehicleSvg(e.props.type, e.props.color) };
 }
 
+function sizeFor(e) {
+  return e.props?.sensor ? 20 : SIZE[e.kind];
+}
+
 function tooltipHtml(r) {
   const e = r.entity;
   const p = e.props;
@@ -25,6 +29,7 @@ function tooltipHtml(r) {
     return `<b style="color:${COLORS.plane}">${e.label}</b> · ${alt} · ${Math.round(e.speed)} kt`;
   }
   if (e.kind === 'ship') return `<b style="color:${COLORS.ship}">${e.label}</b> · ${(r.display.speed ?? e.speed).toFixed(1)} kn`;
+  if (p.sensor) return `<b style="color:${p.color}">${e.label}</b> · LIVE ${Math.round(e.speed)} km/h · ${Math.round(p.volume || 0).toLocaleString()} veh/h`;
   return `<b style="color:${COLORS.vehicle}">${e.label}</b> · ${Math.round(r.display.speed ?? 0)} km/h`;
 }
 
@@ -174,14 +179,14 @@ export class EntityLayer {
       r.marker.on('click', () => this.select(r.id));
       r.marker.on('add', () => { r.onMap = true; this.bindElement(r); });
       r.marker.on('remove', () => { r.onMap = false; r.rotEl = null; });
-      r.marker.bindTooltip(() => tooltipHtml(r), { className: 'ot-tip', direction: 'top', offset: [0, -SIZE[e.kind] / 2 - 2] });
+      r.marker.bindTooltip(() => tooltipHtml(r), { className: 'ot-tip', direction: 'top', offset: [0, -sizeFor(e) / 2 - 2] });
     }
     if (!r.onMap) r.marker.addTo(this.map);
   }
 
   makeIcon(r, svg) {
     const e = r.entity;
-    const s = SIZE[e.kind];
+    const s = sizeFor(e);
     return L.divIcon({
       className: 'ot-marker',
       html: `<div class="ent ent-${e.kind}${e.source === 'sim' ? ' is-sim' : ''}"><span class="ent-pulse"></span><div class="ent-rot">${svg}</div></div>`,

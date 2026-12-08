@@ -1,21 +1,26 @@
-// Zero-dependency dev server: serves the static app and a small allow-listed CORS proxy at /proxy?url=…
-// so API calls that a browser blocks (CORS / mixed policies) can still be fetched from the same origin.
+// Zero-dependency dev server: serves the static app plus the same API routes the Vercel deployment has:
+//   /api/proxy?url=…   allow-listed CORS proxy (also at /proxy for older builds)
+//   /api/health        proxy availability probe (also at /proxy/health)
+//   /api/config        optional server-side API keys from .env / environment variables
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { proxyFetch, publicConfig, json, send } from './lib/proxy-core.js';
 
 const ROOT = resolve(fileURLToPath(new URL('.', import.meta.url)));
+
+// Minimal .env loader (KEY=value lines), so keys can be set locally without extra packages.
+try {
+  for (const line of readFileSync(join(ROOT, '.env'), 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/i);
+    if (m && !(m[1] in process.env)) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+  }
+} catch { /* no .env file */ }
+
 const PORT = Number(process.env.PORT) || 5173;
 const HOST = process.env.HOST || '0.0.0.0';
-
-const PROXY_HOSTS = new Set([
-  'api.airplanes.live',
-  'opensky-network.org',
-  'meri.digitraffic.fi',
-  'overpass-api.de',
-  'overpass.kumi.systems',
-]);
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -28,50 +33,16 @@ const MIME = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
-async function proxy(req, res, target) {
-  let url;
-  try {
-    url = new URL(target);
-  } catch {
-    res.writeHead(400).end('bad url');
-    return;
-  }
-  if (url.protocol !== 'https:' || !PROXY_HOSTS.has(url.hostname)) {
-    res.writeHead(403).end('host not allowed');
-    return;
-  }
-  try {
-    const upstream = await fetch(url, {
-      headers: { Accept: 'application/json', 'User-Agent': 'OmniTrackLive/1.0 (+local dev proxy)', 'Digitraffic-User': 'OmniTrackLive/1.0' },
-      signal: AbortSignal.timeout(30000),
-    });
-    const body = Buffer.from(await upstream.arrayBuffer());
-    res.writeHead(upstream.status, {
-      'Content-Type': upstream.headers.get('content-type') || 'application/json',
-      'Cache-Control': 'no-store',
-      'Access-Control-Allow-Origin': '*',
-    });
-    res.end(body);
-  } catch (err) {
-    res.writeHead(502, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: String(err.message || err) }));
-  }
-}
-
 const server = createServer(async (req, res) => {
   const { pathname, searchParams } = new URL(req.url, 'http://localhost');
 
-  if (pathname === '/proxy/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end('{"ok":true}');
-    return;
-  }
-  if (pathname === '/proxy') {
-    await proxy(req, res, searchParams.get('url') || '');
-    return;
-  }
+  if (pathname === '/api/health' || pathname === '/proxy/health') return send(res, json(200, { ok: true }));
+  if (pathname === '/api/config') return send(res, json(200, publicConfig()));
+  if (pathname === '/api/proxy' || pathname === '/proxy') return send(res, await proxyFetch(searchParams.get('url') || ''));
 
   const rel = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, '');
   let file = join(ROOT, rel || 'index.html');
-  if (!file.startsWith(ROOT)) {
+  if (!file.startsWith(ROOT) || /(^|[/\\])(\.env|\.git|node_modules)([/\\]|$)/.test(rel)) {
     res.writeHead(403).end();
     return;
   }

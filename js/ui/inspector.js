@@ -65,10 +65,20 @@ function details(e, display) {
       p.route ? row('Lane', p.route, false) : '', p.feed ? row('Feed', p.feed, false) : '',
     ].join('');
   }
+  if (p.sensor) {
+    const kmh = (v) => (v != null ? `${fmtNum(v)} km/h` : 'n/a');
+    const vph = (v) => (v != null ? `${fmtNum(v)} veh/h` : 'n/a');
+    return [
+      row('Station', p.station, false), row('Road', p.road, false),
+      row('Avg speed · direction 1', kmh(p.speed1)), row('Avg speed · direction 2', kmh(p.speed2)),
+      row('Flow · direction 1', vph(p.volume1)), row('Flow · direction 2', vph(p.volume2)),
+      row('Measured', timeAgo(e.ts), false), row('Feed', 'Fintraffic Digitraffic (live)', false),
+    ].join('');
+  }
   return [
     row('Vehicle ID', p.vehicleId), row('Plate', p.plate), row('Class', p.typeLabel, false),
     row('Road', p.road, false), row('Road class', p.roadClass, false), row('Posted limit', `${p.limit} km/h`),
-    row('Network', p.synthetic ? 'Synthetic grid (offline)' : 'OpenStreetMap', false),
+    row('Network', p.synthetic ? 'Synthetic grid (offline)' : 'Real road network (OSM)', false),
   ].join('');
 }
 
@@ -211,6 +221,11 @@ export function createInspector({ entityLayer }) {
       val = p.draught ? `${p.draught.toFixed(1)} m` : 'n/a';
       pct = (p.draught || 0) / 22;
       scale = ['0 m', '7 m', '15 m', '22 m'];
+    } else if (p.sensor) {
+      label = 'Traffic flow (both directions)';
+      val = `${fmtNum(p.volume)} veh/h`;
+      pct = (p.volume || 0) / 4000;
+      scale = ['0', '1,300', '2,700', '4,000'];
     } else {
       label = 'Speed vs limit';
       val = `${Math.round(speed)} / ${p.limit} km/h`;
@@ -225,9 +240,11 @@ export function createInspector({ entityLayer }) {
     q('[data-pos]').innerHTML = `${fmtLat(d.lat)}<br/>${fmtLon(d.lon)}`;
     q('[data-age]').textContent = live ? `FIX ${timeAgo(e.ts).toUpperCase()}` : 'MODELLED';
     q('[data-details]').innerHTML = details(e, d);
-    q('[data-note]').innerHTML = live
+    q('[data-note]').innerHTML = p.sensor
+      ? `${icon('info', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span>Live 5-minute average speed and traffic flow measured by this roadside sensor. The ring colour shows congestion (green free-flowing · amber slow · red congested).</span>`
+      : live
       ? `${icon('info', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span>Position is dead-reckoned from the last fix using ${e.kind === 'ship' ? 'SOG/COG' : 'ground speed and track'} and smoothly corrected when new data arrives.</span>`
-      : `${icon('info', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span>${isVehicle ? 'Road vehicles are modelled along real OpenStreetMap arterials; add a TomTom key for live congestion tiles.' : 'Simulated target shown because no live feed covers this area. Add API keys in Settings for more live coverage.'}</span>`;
+      : `${icon('info', 'w-3.5 h-3.5 shrink-0 mt-0.5')}<span>${isVehicle ? 'Road vehicles are modelled along the real road network. Live data: Digitraffic sensors (Finland) and TomTom congestion tiles when a key is set.' : 'Simulated target shown because no live feed covers this area. Add API keys in Settings for more live coverage.'}</span>`;
   }
 
   return { open };

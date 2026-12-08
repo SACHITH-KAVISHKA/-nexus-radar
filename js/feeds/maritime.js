@@ -1,8 +1,8 @@
 // Live AIS vessels: Fintraffic Digitraffic (keyless, Baltic), optional AISStream.io WebSocket (global, needs key),
 // plus the shipping-lane simulator for any ocean not covered by a live feed.
 import { ENDPOINTS, DIGITRAFFIC_BOUNDS, LIMITS } from '../config.js';
-import { settings, setStatus, on } from '../store.js';
-import { fetchJSON, describeError } from '../utils/net.js';
+import { settings, setStatus, on, apiKey } from '../store.js';
+import { fetchJSON, describeError, recordApi } from '../utils/net.js';
 import { flagFromMmsi, NAV_STATUS, shipCategory } from '../utils/registry.js';
 import { boundsIntersect, inBounds, padBounds, clamp } from '../utils/geo.js';
 import { simulatedVessels } from '../sim/marineSim.js';
@@ -111,7 +111,7 @@ export function createMaritimeFeed({ onData }) {
   }
 
   function wsConnect(bounds) {
-    const key = settings.aisstreamKey?.trim();
+    const key = apiKey('aisstreamKey');
     if (!key) { wsDisconnect(); return; }
     wsDisconnect();
     const b = padBounds(bounds, 0.3);
@@ -124,6 +124,7 @@ export function createMaritimeFeed({ onData }) {
     }
     ws.onopen = () => {
       wsRetry = 0;
+      recordApi('stream.aisstream.io', { ok: true, via: 'websocket', error: '' });
       ws.send(JSON.stringify({
         APIKey: key,
         BoundingBoxes: [[[clamp(b.south, -90, 90), clamp(b.west, -180, 180)], [clamp(b.north, -90, 90), clamp(b.east, -180, 180)]]],
@@ -138,11 +139,12 @@ export function createMaritimeFeed({ onData }) {
       } catch { /* ignore malformed frame */ }
     };
     ws.onerror = () => {
+      recordApi('stream.aisstream.io', { ok: false, via: 'websocket', error: 'connection rejected' });
       toast('AISStream rejected the connection — check the API key in Settings.', { type: 'error', title: 'AISStream', key: 'ais-err' });
     };
     ws.onclose = () => {
       ws = null;
-      if (!settings.aisstreamKey) return;
+      if (!apiKey('aisstreamKey')) return;
       wsRetry = Math.min(wsRetry + 1, 6);
       wsTimer = setTimeout(() => lastView && wsConnect(lastView.bounds), 2 ** wsRetry * 1000);
     };
@@ -188,7 +190,7 @@ export function createMaritimeFeed({ onData }) {
 
   on('settings', ({ patch }) => {
     if ('aisstreamKey' in patch) {
-      if (settings.aisstreamKey && lastView) wsConnect(lastView.bounds);
+      if (apiKey('aisstreamKey') && lastView) wsConnect(lastView.bounds);
       else wsDisconnect();
     }
   });
@@ -215,7 +217,7 @@ export function createMaritimeFeed({ onData }) {
       if (dtOk) live.push({ bounds: DIGITRAFFIC_BOUNDS, cache: dtCache, name: 'Digitraffic AIS' });
     }
 
-    if (settings.aisstreamKey) {
+    if (apiKey('aisstreamKey')) {
       const covered = wsBounds && inBounds(wsBounds, view.center.lat, view.center.lon);
       if (!ws || !covered) wsConnect(view.bounds);
       for (const [mmsi, v] of wsCache) if (now - v.ts > STALE_MS) wsCache.delete(mmsi);

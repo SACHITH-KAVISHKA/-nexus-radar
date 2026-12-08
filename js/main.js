@@ -6,9 +6,9 @@ import { startBackground } from './ui/background.js';
 import { renderHeader } from './ui/header.js';
 import { renderSidebar } from './ui/sidebar.js';
 import { createInspector } from './ui/inspector.js';
-import { openSettings } from './ui/settings.js';
+import { openSettings, setRefreshHandler } from './ui/settings.js';
 import { toast } from './ui/toast.js';
-import { probeProxy } from './utils/net.js';
+import { probeProxy, loadServerConfig } from './utils/net.js';
 import { haversine } from './utils/geo.js';
 import { createAviationFeed } from './feeds/aviation.js';
 import { createMaritimeFeed } from './feeds/maritime.js';
@@ -70,6 +70,7 @@ async function boot() {
   }
 
   const refreshNow = () => { pollKinds(['plane', 'ship', 'vehicle']); schedule(); };
+  setRefreshHandler(refreshNow);
 
   // Re-poll after the user pans far enough that the current data no longer covers the view.
   let moveTimer;
@@ -138,11 +139,18 @@ async function boot() {
     if (e.key === '/') { e.preventDefault(); document.getElementById('sb-search')?.focus(); }
   });
 
+  // Detect the CORS proxy and pull any server-provided API keys before the first poll.
+  await Promise.all([probeProxy(), loadServerConfig()]);
   syncTraffic();
-  await probeProxy();
+  // Keys set later on the server (e.g. new Vercel env vars) are picked up without a reload.
+  setInterval(async () => {
+    const before = JSON.stringify(runtime.serverKeys);
+    await loadServerConfig();
+    if (JSON.stringify(runtime.serverKeys) !== before) { syncTraffic(); refreshNow(); }
+  }, 10 * 60_000);
   pollKinds(['plane', 'ship', 'vehicle']);
   schedule();
-  toast('Tracking aircraft, vessels and road traffic. Click any marker for live telemetry.', { type: 'success', title: 'OmniTrack Live online', key: 'boot', ttl: 4500 });
+  toast('Fetching live aircraft, vessels and road traffic from the internet. Click any marker for telemetry.', { type: 'success', title: 'OmniTrack Live online', key: 'boot', ttl: 4500 });
 
   // Expose for debugging in the console.
   window.omnitrack = { map, entityLayer, feeds, settings, runtime };

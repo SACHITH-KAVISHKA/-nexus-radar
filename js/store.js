@@ -51,7 +51,16 @@ export const runtime = {
     ship: { state: 'idle', source: 'connecting…' },
     vehicle: { state: 'idle', source: 'connecting…' },
   },
+  // host -> { ok, ms, via, error, calls, fails, lastOk, at } — filled automatically by utils/net.js
+  api: {},
+  // optional keys provided by the server (Vercel env vars / local .env), loaded at startup
+  serverKeys: { tomtomKey: '', aisstreamKey: '' },
 };
+
+/** Effective API key: one the user typed in Settings wins, otherwise the server-provided one. */
+export function apiKey(name) {
+  return (settings[name] || runtime.serverKeys[name] || '').trim();
+}
 
 export function setStatus(kind, patch) {
   runtime.status[kind] = { ...runtime.status[kind], ...patch, updated: Date.now() };

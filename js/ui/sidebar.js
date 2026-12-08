@@ -1,6 +1,6 @@
 // Left control sidebar: layer toggles with live counters, search, feed controls, base map and overlays.
 import { KIND_META, BASE_LAYERS } from '../config.js';
-import { settings, runtime, updateSettings, on, emit } from '../store.js';
+import { settings, runtime, updateSettings, on, emit, apiKey } from '../store.js';
 import { icon } from './icons.js';
 
 export function renderSidebar({ entityLayer, onRefresh, onBaseLayer, onLayerToggle, onTrafficToggle, onSettings }) {
@@ -83,8 +83,8 @@ export function renderSidebar({ entityLayer, onRefresh, onBaseLayer, onLayerTogg
     </div>
 
     <div class="border-t border-white/10 px-4 py-3 flex items-center justify-between gap-2">
-      <button class="hud-btn px-3 py-1.5 text-[12px]" id="sb-settings">${icon('key', 'w-3.5 h-3.5')} API keys</button>
-      <div class="text-[10px] text-slate-500 text-right leading-snug">ADS-B · AIS · OSM<br/>open data feeds</div>
+      <button class="hud-btn px-3 py-1.5 text-[12px]" id="sb-settings">${icon('activity', 'w-3.5 h-3.5')} APIs &amp; keys</button>
+      <div class="text-[10px] text-slate-500 text-right leading-snug">ADS-B · AIS · OSM<br/>live open data feeds</div>
     </div>`;
 
   // --- layers ---
@@ -204,14 +204,15 @@ export function renderSidebar({ entityLayer, onRefresh, onBaseLayer, onLayerTogg
   const tt = el.querySelector('#sb-tomtom');
   const ttHint = el.querySelector('#sb-tomtom-hint');
   const renderTomTom = () => {
-    const hasKey = Boolean(settings.tomtomKey);
+    const hasKey = Boolean(apiKey('tomtomKey'));
     tt.disabled = !hasKey;
     tt.setAttribute('aria-checked', String(hasKey && settings.tomtomOverlay));
-    ttHint.textContent = hasKey ? 'Flow + incident tiles' : 'Add a free key in API keys';
+    ttHint.textContent = hasKey ? `Flow + incident tiles${settings.tomtomKey ? '' : ' · server key'}` : 'Add a free key in API keys';
   };
   renderTomTom();
   tt.addEventListener('click', () => { updateSettings({ tomtomOverlay: !settings.tomtomOverlay }); renderTomTom(); onTrafficToggle(); });
   on('settings', ({ patch }) => { if ('tomtomKey' in patch) renderTomTom(); });
+  on('serverKeys', renderTomTom);
 
   el.querySelector('#sb-settings').addEventListener('click', onSettings);
 

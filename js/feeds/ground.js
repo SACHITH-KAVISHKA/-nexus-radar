@@ -1,15 +1,23 @@
-// Road vehicles: real arterial geometry from OpenStreetMap (Overpass API) with a vehicle-flow model on top.
-// If Overpass is unreachable a synthetic arterial grid is used instead. TomTom live flow tiles are layered on the map
-// separately (mapView.syncTrafficOverlay) when a key is configured.
-import { ENDPOINTS, LIMITS } from '../config.js';
-import { settings, setStatus } from '../store.js';
+// Road traffic layer.
+//  • Live (keyless): Fintraffic Digitraffic traffic measurement stations — real speeds + volumes, updated every minute.
+//  • Modelled vehicles drive a flow model on real road geometry, loaded from (in order):
+//      OpenStreetMap Overpass mirrors → OSRM public router (real roads, works when Overpass is overloaded)
+//      → synthetic arterial grid near major cities (offline).
+//  • TomTom live flow/incident tiles are layered on the map separately (mapView.syncTrafficOverlay) when a key
+//    is configured by the user or provided by the server.
+import { ENDPOINTS, LIMITS, TMS_BOUNDS } from '../config.js';
+import { settings, setStatus, apiKey } from '../store.js';
 import { fetchJSON, describeError } from '../utils/net.js';
-import { haversine, destination, offsetKm, normDeg, toRad } from '../utils/geo.js';
+import { haversine, destination, offsetKm, normDeg, toRad, boundsIntersect, inBounds, padBounds } from '../utils/geo.js';
 import { buildPath, pointAt, pingPong, wrap } from '../sim/path.js';
 import { rng, pick, range, hex } from '../utils/random.js';
 import { toast } from '../ui/toast.js';
 
 const MIN_ZOOM = 9;
+const SENSOR_MIN_ZOOM = 7;
+const SENSOR_POLL_MS = 60_000; // Digitraffic publishes new station values once a minute
+const SENSOR_LIMIT = 160;
+const MIRROR_COOLDOWN_MS = 5 * 60_000;
 const BOX_DEG = 0.11; // half-size of the road query box (~12 km)
 const REFETCH_KM = 9;
 
@@ -128,6 +136,117 @@ function syntheticRoads(center) {
   return roads;
 }
 
+// ---------- OSRM fallback: real road geometry from the public routing engine ----------
+// Four cross-town routes through the view centre give a realistic sample of the main roads.
+function osrmClass(kmh) {
+  if (kmh >= 85) return 'motorway';
+  if (kmh >= 62) return 'trunk';
+  if (kmh >= 38) return 'primary';
+  return 'secondary';
+}
+
+function roadsFromOsrm(json) {
+  const roads = [];
+  for (const leg of json?.routes?.[0]?.legs || []) {
+    let group = null;
+    const flush = () => {
+      if (!group || group.pts.length < 2) return;
+      const path = buildPath(group.pts);
+      if (path.length < 0.4) return;
+      const kmh = group.dur ? (group.dist / group.dur) * 3.6 : 40;
+      roads.push({ path, oneway: false, tags: { highway: osrmClass(kmh), ref: group.ref || undefined, name: group.name || undefined }, cls: osrmClass(kmh) });
+    };
+    for (const step of leg.steps || []) {
+      if (step.mode !== 'driving') { flush(); group = null; continue; }
+      const id = `${step.ref || ''}|${step.name || ''}`;
+      const pts = (step.geometry?.coordinates || []).map(([lon, lat]) => [lat, lon]);
+      if (!group || group.id !== id) {
+        flush();
+        group = { id, name: step.name, ref: step.ref, pts: [], dist: 0, dur: 0 };
+      }
+      group.pts.push(...(group.pts.length ? pts.slice(1) : pts));
+      group.dist += step.distance || 0;
+      group.dur += step.duration || 0;
+    }
+    flush();
+  }
+  return roads;
+}
+
+async function loadOsrmRoads(center) {
+  const roads = [];
+  for (const brg of [0, 90, 45, 135]) {
+    const a = destination(center.lat, center.lon, brg, 9);
+    const b = destination(center.lat, center.lon, brg + 180, 9);
+    const json = await fetchJSON(ENDPOINTS.osrmRoute([a, b]), { timeout: 15000 });
+    roads.push(...roadsFromOsrm(json));
+  }
+  // The same road is often crossed by several routes: keep the longest piece per name/ref.
+  const best = new Map();
+  for (const r of roads) {
+    const k = r.tags.ref || r.tags.name;
+    if (!k) { best.set(Symbol('unnamed'), r); continue; }
+    if (!best.has(k) || best.get(k).path.length < r.path.length) best.set(k, r);
+  }
+  return [...best.values()];
+}
+
+// ---------- Live road traffic sensors (Fintraffic Digitraffic, Finland) ----------
+const ROAD_PREFIX = { vt: 'Valtatie (highway)', kt: 'Kantatie (main road)', st: 'Seututie (regional road)', mt: 'Maantie (road)' };
+
+function sensorColor(speed, freeFlow) {
+  if (!Number.isFinite(speed)) return '#94a3b8';
+  const r = speed / freeFlow;
+  if (r >= 0.8) return '#22c55e';
+  if (r >= 0.55) return '#f59e0b';
+  return '#ef4444';
+}
+
+function sensorEntity(st, data) {
+  const v = Object.fromEntries((data?.sensorValues || []).map((x) => [x.name, x]));
+  const num = (k) => (Number.isFinite(v[k]?.value) ? v[k].value : null);
+  const s1 = num('KESKINOPEUS_5MIN_LIUKUVA_SUUNTA1');
+  const s2 = num('KESKINOPEUS_5MIN_LIUKUVA_SUUNTA2');
+  const q1 = num('OHITUKSET_5MIN_LIUKUVA_SUUNTA1');
+  const q2 = num('OHITUKSET_5MIN_LIUKUVA_SUUNTA2');
+  const speeds = [s1, s2].filter((x) => x != null && x > 0);
+  const speed = speeds.length ? speeds.reduce((a, b) => a + b, 0) / speeds.length : 0;
+  const parts = st.name.split('_');
+  const prefix = (parts[0].match(/^[a-z]+/) || [''])[0];
+  const roadNo = parts[0].replace(/^[a-z]+/, '');
+  const freeFlow = prefix === 'vt' ? 100 : 80;
+  const label = parts.slice(1).join(' ') || st.name;
+  const measured = Date.parse(v.KESKINOPEUS_5MIN_LIUKUVA_SUUNTA1?.measuredTime || data?.dataUpdatedTime || '') || Date.now();
+  return {
+    id: `vehicle:tms-${st.id}`,
+    kind: 'vehicle',
+    source: 'live',
+    label,
+    searchText: `${label} ${st.name} tms ${st.id} sensor`.toLowerCase(),
+    lat: st.lat,
+    lon: st.lon,
+    heading: st.bearing ?? 0,
+    course: st.bearing ?? 0,
+    speed,
+    ts: measured,
+    props: {
+      type: 'sensor',
+      color: sensorColor(speeds.length ? speed : NaN, freeFlow),
+      typeLabel: 'Live traffic sensor',
+      station: `${st.name} (#${st.id})`,
+      road: roadNo ? `${prefix.toUpperCase()} ${roadNo} · ${ROAD_PREFIX[prefix] || 'Road'}` : label,
+      roadClass: ROAD_PREFIX[prefix] || 'Road',
+      limit: freeFlow,
+      speed1: s1,
+      speed2: s2,
+      volume1: q1,
+      volume2: q2,
+      volume: (q1 || 0) + (q2 || 0),
+      sensor: true,
+    },
+  };
+}
+
 function buildVehicles(roads, seedKey, synthetic) {
   const rand = rng(`omnitrack-roads-${seedKey}`);
   const wanted = roads.map((r) => r.path.length / (CLASS[r.cls]?.spacing || 1.5));
@@ -211,41 +330,119 @@ function toEntity(v) {
 
 export function createGroundFeed({ onData }) {
   let roadsCenter = null;
-  let entities = [];
+  let modelled = [];
+  let sensors = [];
   let source = '';
   let loading = null;
   const cache = new Map();
+  // overpass mirror -> timestamp until which it is skipped; persisted so a reload doesn't wait on dead mirrors again
+  const MIRROR_KEY = 'omnitrack.overpassCooldown.v1';
+  const mirrorDownUntil = new Map();
+  try { Object.entries(JSON.parse(localStorage.getItem(MIRROR_KEY) || '{}')).forEach(([k, v]) => mirrorDownUntil.set(k, v)); } catch { /* ignore */ }
+  const saveMirrors = () => { try { localStorage.setItem(MIRROR_KEY, JSON.stringify(Object.fromEntries(mirrorDownUntil))); } catch { /* ignore */ } };
+
+  // live sensor state
+  const stations = new Map(); // id -> { id, name, lat, lon, bearing }
+  let stationsLoaded = false;
+  let sensorData = new Map(); // id -> station data
+  let sensorFetchedAt = 0;
+  let sensorNote = '';
+
+  async function loadOverpass(center) {
+    const dLon = BOX_DEG / Math.max(0.2, Math.cos(toRad(center.lat)));
+    const bbox = [center.lat - BOX_DEG, center.lon - dLon, center.lat + BOX_DEG, center.lon + dLon].map((v) => v.toFixed(4)).join(',');
+    const q = `[out:json][timeout:20];way["highway"~"^(motorway|trunk|primary|secondary)(_link)?$"](${bbox});out geom 1500;`;
+    let lastErr = new Error('all mirrors cooling down');
+    for (const base of ENDPOINTS.overpass) {
+      if (Date.now() < (mirrorDownUntil.get(base) || 0)) continue;
+      try {
+        const json = await fetchJSON(`${base}?data=${encodeURIComponent(q)}`, { timeout: 14000 });
+        if (!Array.isArray(json?.elements)) throw new Error('unexpected Overpass answer');
+        const ways = json.elements.filter((e) => e.type === 'way' && e.geometry?.length > 1);
+        if (mirrorDownUntil.delete(base)) saveMirrors();
+        return chainWays(ways);
+      } catch (err) {
+        lastErr = err;
+        mirrorDownUntil.set(base, Date.now() + MIRROR_COOLDOWN_MS);
+        saveMirrors();
+      }
+    }
+    throw lastErr;
+  }
 
   async function loadRoads(center) {
     const cKey = `${center.lat.toFixed(2)},${center.lon.toFixed(2)}`;
     if (cache.has(cKey)) return cache.get(cKey);
-    const dLon = BOX_DEG / Math.max(0.2, Math.cos(toRad(center.lat)));
-    const bbox = [center.lat - BOX_DEG, center.lon - dLon, center.lat + BOX_DEG, center.lon + dLon].map((v) => v.toFixed(4)).join(',');
-    const q = `[out:json][timeout:20];way["highway"~"^(motorway|trunk|primary|secondary)(_link)?$"](${bbox});out geom 1500;`;
-    let lastErr;
-    for (const base of ENDPOINTS.overpass) {
-      try {
-        const json = await fetchJSON(`${base}?data=${encodeURIComponent(q)}`, { timeout: 25000 });
-        const ways = (json.elements || []).filter((e) => e.type === 'way' && e.geometry?.length > 1);
-        const result = { roads: chainWays(ways), synthetic: false, key: cKey };
-        cache.set(cKey, result);
-        if (cache.size > 8) cache.delete(cache.keys().next().value);
-        return result;
-      } catch (err) {
-        lastErr = err;
-      }
+    const remember = (result) => {
+      cache.set(cKey, result);
+      if (cache.size > 8) cache.delete(cache.keys().next().value);
+      return result;
+    };
+    let overpassErr;
+    try {
+      return remember({ roads: await loadOverpass(center), synthetic: false, network: 'OSM arterials', key: cKey });
+    } catch (err) {
+      overpassErr = err;
     }
+    try {
+      const roads = await loadOsrmRoads(center);
+      if (roads.length) return remember({ roads, synthetic: false, network: 'OSRM road network', key: cKey });
+    } catch { /* fall through to the synthetic grid */ }
     const roads = syntheticRoads(center);
-    toast(`OpenStreetMap road network ${describeError(lastErr)}. ${roads.length ? 'Using a synthetic arterial grid near the closest city.' : 'No offline road model for this area.'}`, { type: 'warn', title: 'Road data fallback', key: 'roads-synth' });
-    return { roads, synthetic: true, key: cKey };
+    toast(`OpenStreetMap road services ${describeError(overpassErr)}. ${roads.length ? 'Using a synthetic arterial grid near the closest city.' : 'No offline road model for this area.'}`, { type: 'warn', title: 'Road data fallback', key: 'roads-synth' });
+    return { roads, synthetic: true, network: roads.length ? 'Synthetic grid' : 'No road model', key: cKey };
+  }
+
+  async function loadStations() {
+    const json = await fetchJSON(ENDPOINTS.tmsStations, { timeout: 20000 });
+    for (const f of json?.features || []) {
+      const p = f.properties || {};
+      const [lon, lat] = f.geometry?.coordinates || [];
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || p.collectionStatus === 'REMOVED_PERMANENTLY') continue;
+      stations.set(p.id, { id: p.id, name: p.name || `TMS ${p.id}`, lat, lon, bearing: p.bearing });
+    }
+    stationsLoaded = true;
+  }
+
+  async function refreshSensors(view) {
+    const area = padBounds(view.bounds, 0.15);
+    if (view.zoom < SENSOR_MIN_ZOOM || !boundsIntersect(area, TMS_BOUNDS)) { sensors = []; sensorNote = ''; return; }
+    try {
+      if (!stationsLoaded) await loadStations();
+      if (Date.now() - sensorFetchedAt > SENSOR_POLL_MS) {
+        const json = await fetchJSON(ENDPOINTS.tmsData, { timeout: 20000 });
+        sensorData = new Map((json?.stations || []).map((d) => [d.id, d]));
+        sensorFetchedAt = Date.now();
+      }
+      const list = [];
+      for (const st of stations.values()) {
+        if (!inBounds(area, st.lat, st.lon)) continue;
+        const d = sensorData.get(st.id);
+        if (!d?.sensorValues?.length) continue;
+        list.push(sensorEntity(st, d));
+        if (list.length >= SENSOR_LIMIT) break;
+      }
+      sensors = list;
+      sensorNote = '';
+    } catch (err) {
+      sensorNote = `Digitraffic road sensors ${describeError(err)}`;
+    }
   }
 
   async function poll(view) {
-    const tomtom = settings.tomtomKey && settings.tomtomOverlay;
+    const tomtom = Boolean(apiKey('tomtomKey') && settings.tomtomOverlay);
+    await refreshSensors(view);
+
     if (view.zoom < MIN_ZOOM) {
-      onData('vehicle', []);
-      setStatus('vehicle', { state: tomtom ? 'live' : 'idle', source: tomtom ? 'TomTom flow tiles' : 'Standby', detail: `Zoom to level ${MIN_ZOOM}+ to stream road vehicles` });
       roadsCenter = null;
+      modelled = [];
+      onData('vehicle', sensors);
+      const live = tomtom || sensors.length > 0;
+      setStatus('vehicle', {
+        state: live ? 'live' : 'idle',
+        source: [sensors.length ? 'Digitraffic live sensors' : null, tomtom ? 'TomTom flow tiles' : null].filter(Boolean).join(' + ') || 'Standby',
+        detail: `${sensors.length ? `${sensors.length} live sensors · ` : ''}Zoom to level ${MIN_ZOOM}+ to stream road vehicles`,
+      });
       return;
     }
     const needRoads = !roadsCenter || haversine(roadsCenter.lat, roadsCenter.lon, view.center.lat, view.center.lon) > REFETCH_KM;
@@ -253,19 +450,27 @@ export function createGroundFeed({ onData }) {
       const center = { ...view.center };
       setStatus('vehicle', { state: 'idle', source: 'Loading road network…' });
       loading = loadRoads(center)
-        .then(({ roads, synthetic, key: k }) => {
+        .then(({ roads, synthetic, network, key: k }) => {
           roadsCenter = center;
-          entities = buildVehicles(roads, k, synthetic).map(toEntity);
-          source = synthetic ? (roads.length ? 'Synthetic grid' : 'No road model') : roads.length ? 'OSM arterials' : 'No major roads here';
+          modelled = buildVehicles(roads, k, synthetic).map(toEntity);
+          source = roads.length ? network : synthetic ? 'No road model' : 'No major roads here';
         })
         .finally(() => { loading = null; });
     }
-    if (loading) await loading;
-    onData('vehicle', entities);
+    if (loading) {
+      // Show live sensors straight away while the road network is still loading.
+      if (sensors.length) {
+        onData('vehicle', sensors);
+        setStatus('vehicle', { state: 'live', source: 'Digitraffic live sensors · loading road network…', detail: `${sensors.length} live sensors` });
+      }
+      await loading;
+    }
+    onData('vehicle', [...sensors, ...modelled]);
+    const live = tomtom || sensors.length > 0;
     setStatus('vehicle', {
-      state: tomtom ? 'live' : 'sim',
-      source: `${tomtom ? 'TomTom live flow + ' : ''}${source} · flow model`,
-      detail: `${entities.length} vehicles modelled on ${source.toLowerCase()}`,
+      state: live ? 'live' : 'sim',
+      source: [sensors.length ? 'Digitraffic live sensors' : null, tomtom ? 'TomTom live flow' : null, `${source} · flow model`].filter(Boolean).join(' + '),
+      detail: `${sensors.length ? `${sensors.length} live sensors · ` : ''}${modelled.length} vehicles modelled on ${source.toLowerCase()}${sensorNote ? ` · ${sensorNote}` : ''}`,
     });
   }
 

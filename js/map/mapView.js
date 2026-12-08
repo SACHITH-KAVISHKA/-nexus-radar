@@ -1,10 +1,12 @@
 // Leaflet map setup: base layers, optional TomTom traffic overlays and the cursor readout.
 import { BASE_LAYERS, ENDPOINTS } from '../config.js';
-import { settings, updateSettings } from '../store.js';
+import { settings, updateSettings, apiKey } from '../store.js';
+import { recordApi } from '../utils/net.js';
 import { fmtLat, fmtLon } from '../utils/geo.js';
 
 let map;
 let baseLayer;
+let labelLayer;
 let trafficLayers = [];
 
 export function createMap() {
@@ -41,23 +43,40 @@ export function createMap() {
 export function setBaseLayer(key) {
   const def = BASE_LAYERS[key] || BASE_LAYERS.dark;
   if (baseLayer) map.removeLayer(baseLayer);
+  if (labelLayer) { map.removeLayer(labelLayer); labelLayer = null; }
   baseLayer = L.tileLayer(def.url, { ...def.options, className: key === 'dark' ? '' : 'tile-dim', crossOrigin: true }).addTo(map);
   baseLayer.bringToBack();
+  if (def.labels) {
+    if (!map.getPane('labels')) {
+      const pane = map.createPane('labels');
+      pane.style.zIndex = 250; // above base tiles, below traffic overlays and markers
+      pane.style.pointerEvents = 'none';
+    }
+    labelLayer = L.tileLayer(def.labels, { maxZoom: def.options.maxZoom, maxNativeZoom: def.options.maxNativeZoom, pane: 'labels', crossOrigin: true }).addTo(map);
+  }
   if (settings.base !== key) updateSettings({ base: key });
 }
 
 // TomTom live traffic flow + incidents, only when a key is configured and the overlay is enabled.
 export function syncTrafficOverlay(vehicleLayerOn) {
-  const want = Boolean(settings.tomtomKey && settings.tomtomOverlay && vehicleLayerOn);
+  const want = Boolean(apiKey('tomtomKey') && settings.tomtomOverlay && vehicleLayerOn);
   trafficLayers.forEach((l) => map.removeLayer(l));
   trafficLayers = [];
   if (!want) return false;
-  const key = encodeURIComponent(settings.tomtomKey.trim());
+  const key = encodeURIComponent(apiKey('tomtomKey'));
   const opts = { subdomains: 'abcd', maxZoom: 22, opacity: 0.85, zIndex: 5, attribution: 'Traffic &copy; <a href="https://www.tomtom.com">TomTom</a>' };
   const flow = L.tileLayer(ENDPOINTS.tomtomFlow.replace('{key}', key), opts);
   const incidents = L.tileLayer(ENDPOINTS.tomtomIncidents.replace('{key}', key), { ...opts, opacity: 1, zIndex: 6 });
   let errors = 0;
-  flow.on('tileerror', () => { errors += 1; if (errors === 6) flow.fire('ot-key-error'); });
+  let lastRecord = 0;
+  flow.on('tileload', () => {
+    errors = 0;
+    if (Date.now() - lastRecord > 5000) { lastRecord = Date.now(); recordApi('api.tomtom.com', { ok: true, via: 'map tiles', error: '' }); }
+  });
+  flow.on('tileerror', () => {
+    errors += 1;
+    if (errors === 6) { flow.fire('ot-key-error'); recordApi('api.tomtom.com', { ok: false, via: 'map tiles', error: 'tiles rejected (key invalid or over quota)' }); }
+  });
   trafficLayers = [flow, incidents];
   trafficLayers.forEach((l) => l.addTo(map));
   return flow;

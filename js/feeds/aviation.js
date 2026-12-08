@@ -1,4 +1,4 @@
-// Live ADS-B aircraft: airplanes.live (primary) → OpenSky Network (fallback) → regional simulator (last resort).
+// Live ADS-B aircraft: adsb.lol → adsb.fi (keyless, primary) → OpenSky Network (fallback) → regional simulator (last resort).
 import { ENDPOINTS } from '../config.js';
 import { settings, setStatus } from '../store.js';
 import { fetchJSON, describeError, HttpError } from '../utils/net.js';
@@ -8,12 +8,22 @@ import { simulatedFlights } from '../sim/airSim.js';
 import { toast } from '../ui/toast.js';
 
 const RADIUS_NM = 250;
-const MIN_GAP_MS = 2500; // airplanes.live allows ~1 request/second; stay well below
+const MIN_GAP_MS = 2500; // keyless ADS-B APIs allow ~1 request/second; stay well below
 const M_TO_FT = 3.28084;
 const MS_TO_KT = 1.943844;
 
-function fromAirplanesLive(json, now) {
-  return (json?.ac || [])
+// Persisted so a page reload doesn't immediately repeat a doomed request (and its
+// console CORS/403 noise) against a host that's still within its backoff window.
+const BACKOFF_KEY = 'omnitrack.adsbBackoff.v2';
+function loadBackoff() {
+  try { return JSON.parse(localStorage.getItem(BACKOFF_KEY) || '{}') || {}; } catch { return {}; }
+}
+function saveBackoff(map) {
+  try { localStorage.setItem(BACKOFF_KEY, JSON.stringify(map)); } catch { /* ignore */ }
+}
+
+function fromReadsb(list, now) {
+  return (list || [])
     .filter((a) => Number.isFinite(a.lat) && Number.isFinite(a.lon) && a.hex)
     .map((a) => {
       const onGround = a.alt_baro === 'ground';
@@ -86,10 +96,16 @@ function fromOpenSky(json, now) {
     });
 }
 
+// Keyless readsb-style APIs, tried in order. Each has its own backoff after an HTTP error.
+const ADSB_SOURCES = [
+  { name: 'adsb.lol', url: (c) => ENDPOINTS.adsbLol(c.lat, c.lon, RADIUS_NM), list: (j) => j?.ac },
+  { name: 'adsb.fi', url: (c) => ENDPOINTS.adsbFi(c.lat, c.lon, RADIUS_NM), list: (j) => j?.aircraft || j?.ac },
+];
+
 export function createAviationFeed({ onData }) {
   let lastCall = 0;
   let inflight = null;
-  let airplanesLiveBackoff = 0;
+  const backoff = loadBackoff();
 
   async function poll(view) {
     if (inflight) return inflight;
@@ -104,16 +120,21 @@ export function createAviationFeed({ onData }) {
     const now = Date.now();
     const failures = [];
 
-    if (now > airplanesLiveBackoff) {
+    for (const src of ADSB_SOURCES) {
+      if (now < (backoff[src.name] || 0)) continue;
       try {
-        const json = await fetchJSON(ENDPOINTS.airplanesLive(center.lat, center.lon, RADIUS_NM), { timeout: 12000 });
-        const list = fromAirplanesLive(json, now);
+        const json = await fetchJSON(src.url(center), { timeout: 12000 });
+        const list = fromReadsb(src.list(json), now);
         onData('plane', list);
-        setStatus('plane', { state: 'live', source: 'airplanes.live', detail: `${list.length} aircraft within ${RADIUS_NM} NM` });
+        setStatus('plane', { state: 'live', source: src.name, detail: `${list.length} aircraft within ${RADIUS_NM} NM` });
         return;
       } catch (err) {
-        failures.push(`airplanes.live ${describeError(err)}`);
-        if (err instanceof HttpError && err.status === 429) airplanesLiveBackoff = Date.now() + 60_000;
+        failures.push(`${src.name} ${describeError(err)}`);
+        if (err instanceof HttpError) {
+          // 429 is a short rate-limit; 403/5xx usually last longer.
+          backoff[src.name] = Date.now() + (err.status === 429 ? 60_000 : 10 * 60_000);
+          saveBackoff(backoff);
+        }
       }
     }
 
@@ -130,7 +151,7 @@ export function createAviationFeed({ onData }) {
       const list = fromOpenSky(json, now);
       onData('plane', list);
       setStatus('plane', { state: 'live', source: 'OpenSky Network', detail: `${list.length} aircraft (fallback source)` });
-      if (failures.length) toast(`Primary ADS-B source unavailable (${failures[0]}). Switched to OpenSky Network.`, { type: 'warn', title: 'Aviation fallback', key: 'avi-opensky' });
+      if (failures.length) toast(`Primary ADS-B sources unavailable (${failures[0]}). Switched to OpenSky Network.`, { type: 'warn', title: 'Aviation fallback', key: 'avi-opensky' });
       return;
     } catch (err) {
       failures.push(`OpenSky ${describeError(err)}`);
