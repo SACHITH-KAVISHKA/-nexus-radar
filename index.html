@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>OmniTrack Live</title>
+  <meta name="description" content="Unified real-time global telemetry: live aircraft (ADS-B), vessels (AIS) and road traffic on one dark-mode map." />
+  <meta name="theme-color" content="#060913" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23060913' stroke='%2306b6d4' stroke-width='2'/%3E%3Cpath d='M16 16 L16 3 A13 13 0 0 1 28 12 Z' fill='%2306b6d4' opacity='.6'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%2310b981'/%3E%3C/svg%3E" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <link rel="stylesheet" href="css/tailwind.build.css" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body class="bg-space-950 text-slate-200 font-sans antialiased overflow-hidden">
+  <!-- Map + animated HUD background -->
+  <div id="map" class="absolute inset-0 z-0" aria-label="Live telemetry map"></div>
+  <canvas id="bg-canvas" class="absolute inset-0 w-full h-full z-[1] pointer-events-none" aria-hidden="true"></canvas>
+
+  <!-- Top telemetry header -->
+  <header id="header" class="hud-panel absolute top-3 left-3 right-3 z-30 flex items-center gap-3 px-3 py-2"></header>
+
+  <!-- Left control sidebar -->
+  <aside id="sidebar" class="hud-panel absolute z-20 left-3 top-[76px] bottom-3 w-[300px] flex flex-col overflow-hidden transition-transform duration-300"></aside>
+  <button id="sidebar-toggle" class="hud-panel absolute z-20 left-3 top-[76px] hidden p-2.5" aria-label="Show controls"></button>
+
+  <!-- Right inspector drawer -->
+  <aside id="inspector" class="hud-panel absolute z-20 right-3 top-[76px] bottom-3 w-[360px] max-w-[calc(100vw-24px)] flex flex-col overflow-hidden translate-x-[calc(100%+24px)] transition-transform duration-300" aria-live="polite"></aside>
+
+  <!-- Bottom readout -->
+  <div id="readout" class="hud-panel hud-mono absolute z-10 bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 text-[11px] text-slate-400 whitespace-nowrap"></div>
+
+  <!-- Toasts + modal -->
+  <div id="toasts" class="absolute z-50 top-[76px] right-3 flex flex-col gap-2 w-[320px] max-w-[calc(100vw-24px)] pointer-events-none"></div>
+  <div id="modal-root"></div>
+
+  <noscript><div class="p-6">OmniTrack Live needs JavaScript enabled.</div></noscript>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
