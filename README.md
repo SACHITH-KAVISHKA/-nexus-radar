@@ -4,7 +4,7 @@
 
 All data is fetched live from free, open internet APIs. No API keys and no build step are needed.
 
-🔗 **Live demo:** https://nexus-radar.vercel.app
+🔗 **Live demo:** https://omnitrack-live.vercel.app
 
 ![Stack](https://img.shields.io/badge/stack-Vanilla_JS_·_Leaflet_·_Tailwind-06b6d4) ![Node](https://img.shields.io/badge/node-%3E%3D18-10b981) ![License](https://img.shields.io/badge/license-MIT-f59e0b)
 
